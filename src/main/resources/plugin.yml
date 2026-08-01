@@ -1,9 +1,9 @@
 name: $pluginName
 main: $pluginMain
-depend: [ Kotlin, ProtocolLib ]
-api-version: '1.16'
+api-version: '26.2'
 version: $version
 
 commands:
   invcaptive:
     permission: invcaptive.command
+    usage: "/invcaptive - 인벤토리 전체 잠금 | blocks - 잠금 해제 블록 목록 | verify - 공유 상태 점검"

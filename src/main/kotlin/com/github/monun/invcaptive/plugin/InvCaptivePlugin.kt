@@ -1,7 +1,8 @@
 package com.github.monun.invcaptive.plugin
 
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.Bukkit
-import org.bukkit.ChatColor
 import org.bukkit.Material
 import org.bukkit.command.Command
 import org.bukkit.command.CommandSender
@@ -28,14 +29,16 @@ class InvCaptivePlugin : JavaPlugin(), Listener {
 
     private lateinit var slotsByType: EnumMap<Material, Int>
 
+    private var seed = 0L
+
     override fun onEnable() {
-        val seed = loadSeed()
+        val seed = loadSeed().also { this.seed = it }
 
         server.pluginManager.registerEvents(this, this)
         loadInventory()
 
         val list = Material.values().filter { it.isBlock && !it.isAir }.shuffled(Random(seed))
-        val count = 9 * 4 + 5
+        val count = InvCaptive.SLOT_COUNT
 
         val map = EnumMap<Material, Int>(Material::class.java)
 
@@ -135,10 +138,15 @@ class InvCaptivePlugin : JavaPlugin(), Listener {
                     player.world.spawn(player.location, Firework::class.java)
                 }
 
-                Bukkit.broadcastMessage(
-                    "${ChatColor.RED}${event.player.name}${ChatColor.RESET}님이 ${ChatColor.GOLD}${
-                        event.block.translationKey.removePrefix("block.minecraft.")
-                    } ${ChatColor.RESET}블록을 파괴하여 인벤토리 잠금이 한칸 해제되었습니다!"
+                // 블록 이름은 translatable로 보내서 각 클라이언트가 자기 언어로 표시하게 한다.
+                // (원본은 "block.minecraft." 접두사를 잘라낸 영문 키를 그대로 노출했었음)
+                Bukkit.broadcast(
+                    Component.text()
+                        .append(Component.text(event.player.name, NamedTextColor.RED))
+                        .append(Component.text("님이 "))
+                        .append(Component.translatable(event.block.type, NamedTextColor.GOLD))
+                        .append(Component.text(" 블록을 파괴하여 인벤토리 잠금이 한칸 해제되었습니다!"))
+                        .build()
                 )
             }
         }
@@ -162,7 +170,7 @@ class InvCaptivePlugin : JavaPlugin(), Listener {
 
     @EventHandler
     fun onSwap(event: PlayerSwapHandItemsEvent) {
-        if (event.offHandItem?.type == Material.BARRIER || event.mainHandItem?.type == Material.BARRIER) {
+        if (event.offHandItem.type == Material.BARRIER || event.mainHandItem.type == Material.BARRIER) {
             event.isCancelled = true
         }
     }
@@ -186,8 +194,125 @@ class InvCaptivePlugin : JavaPlugin(), Listener {
     }
 
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
+        if (args.isNotEmpty()) {
+            when (args[0].lowercase()) {
+                "blocks" -> {
+                    sendBlockList(sender)
+                    return true
+                }
+                "verify" -> {
+                    sendVerify(sender)
+                    return true
+                }
+            }
+        }
+
         InvCaptive.captive()
 
         return true
+    }
+
+    override fun onTabComplete(
+        sender: CommandSender,
+        command: Command,
+        label: String,
+        args: Array<out String>
+    ): List<String> {
+        return if (args.size == 1) {
+            listOf("blocks", "verify").filter { it.startsWith(args[0], ignoreCase = true) }
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * 현재 시드로 당첨된 블록 목록을 슬롯 순서로 출력한다. (테스트 보조용)
+     *
+     * 어떤 블록이 어떤 칸을 여는지는 config.yml의 seed로 결정되는데,
+     * 전체 블록 종류가 1000개가 넘어서 눈으로 찾는 게 사실상 불가능하다.
+     */
+    private fun sendBlockList(sender: CommandSender) {
+        val entries = slotsByType.entries.sortedBy { it.value }
+
+        sender.sendMessage(
+            Component.text("잠금 해제 블록 ${entries.size}종 — 시드 ", NamedTextColor.YELLOW)
+                .append(Component.text(seed.toString(), NamedTextColor.GRAY))
+        )
+
+        for ((material, slot) in entries) {
+            val locked = InvCaptive.isLocked(slot)
+
+            sender.sendMessage(
+                Component.text()
+                    .append(Component.text("[$slot] ", NamedTextColor.DARK_GRAY))
+                    .append(Component.text(slotLabel(slot).padEnd(10), NamedTextColor.AQUA))
+                    .append(Component.text(" → ", NamedTextColor.DARK_GRAY))
+                    .append(Component.translatable(material, NamedTextColor.GOLD))
+                    .append(
+                        if (locked) Component.text("  잠김", NamedTextColor.RED)
+                        else Component.text("  해제됨", NamedTextColor.GREEN)
+                    )
+                    .build()
+            )
+        }
+    }
+
+    /**
+     * 접속한 플레이어들의 인벤토리 내부가 정말 공용 객체를 가리키는지 출력한다.
+     *
+     * 객체 신원(identity hash)이 일치하면 공유가 성립한다. 계정을 두 개 띄우지 않고도
+     * 확인할 수 있어서, 갑옷을 실제로 입어보는 것보다 확실하다.
+     */
+    private fun sendVerify(sender: CommandSender) {
+        val players = Bukkit.getOnlinePlayers()
+
+        if (players.isEmpty()) {
+            sender.sendMessage(Component.text("접속 중인 플레이어가 없습니다.", NamedTextColor.RED))
+            return
+        }
+
+        var allOk = true
+
+        for (player in players) {
+            sender.sendMessage(Component.text(player.name, NamedTextColor.YELLOW))
+
+            for (check in InvCaptive.verify(player)) {
+                if (!check.ok) allOk = false
+
+                sender.sendMessage(
+                    Component.text()
+                        .append(Component.text("  ${check.name.padEnd(22)}", NamedTextColor.AQUA))
+                        .append(Component.text("@%08x".format(check.actual), NamedTextColor.GRAY))
+                        .append(Component.text(if (check.ok) " == " else " != ", NamedTextColor.DARK_GRAY))
+                        .append(Component.text("@%08x".format(check.expected), NamedTextColor.GRAY))
+                        .append(
+                            if (check.ok) Component.text("  OK", NamedTextColor.GREEN)
+                            else Component.text("  FAIL", NamedTextColor.RED)
+                        )
+                        .build()
+                )
+            }
+        }
+
+        sender.sendMessage(
+            if (allOk) Component.text(
+                "모든 플레이어(${players.size}명)가 공용 인벤토리를 가리킵니다. 공유 정상.",
+                NamedTextColor.GREEN
+            ) else Component.text(
+                "공용 객체를 가리키지 않는 플레이어가 있습니다. patch() 실패.",
+                NamedTextColor.RED
+            )
+        )
+    }
+
+    /** 슬롯 번호를 사람이 읽을 수 있는 위치 이름으로. */
+    private fun slotLabel(slot: Int): String = when {
+        slot < 9 -> "핫바 ${slot + 1}"
+        slot < 36 -> "가방 ${(slot - 9) / 9 + 1}행 ${(slot - 9) % 9 + 1}열"
+        slot == 36 -> "신발"
+        slot == 37 -> "바지"
+        slot == 38 -> "갑옷"
+        slot == 39 -> "투구"
+        else -> "왼손"
     }
 }
