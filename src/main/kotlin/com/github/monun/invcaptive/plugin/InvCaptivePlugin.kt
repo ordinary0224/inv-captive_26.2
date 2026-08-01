@@ -97,7 +97,9 @@ class InvCaptivePlugin : JavaPlugin(), Listener {
     @Suppress("UNUSED_PARAMETER")
     @EventHandler
     fun onPlayerQuit(event: PlayerQuitEvent) {
-        InvCaptive.save()
+        // InvCaptive.save()는 YamlConfiguration을 만들어 돌려주기만 한다.
+        // 파일에 쓰는 건 아래 private save() 쪽이라 그걸 불러야 실제로 저장된다.
+        save()
     }
 
     @Suppress("UNUSED_PARAMETER")
