@@ -1,125 +1,56 @@
-import java.io.OutputStream
-
 plugins {
-    kotlin("jvm") version "1.4.21"
-    id("com.github.johnrengelman.shadow") version "5.2.0"
-//    `maven-publish`
+    kotlin("jvm") version "2.4.10"
+    id("io.papermc.paperweight.userdev") version "2.0.0-beta.21"
+    id("com.gradleup.shadow") version "9.6.1"
 }
 
-val relocate = (findProperty("relocate") as? String)?.toBoolean() ?: true
+group = project.property("pluginGroup").toString()
+version = project.property("pluginVersion").toString()
 
 repositories {
-    mavenLocal()
     mavenCentral()
-    maven(url = "https://papermc.io/repo/repository/maven-public/")
-    maven(url = "https://jitpack.io/")
 }
 
 dependencies {
-    compileOnly(kotlin("stdlib"))
-    compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.4.1")
-    compileOnly("com.destroystokyo.paper:paper-api:1.16.5-R0.1-SNAPSHOT")
-    compileOnly("org.spigotmc:spigot:1.16.5-R0.1-SNAPSHOT")
+    // Paper 서버 전체(NMS 포함)를 통째로 가져온다.
+    // 예전의 paper-api + spigot 조합을 이거 하나가 대체함.
+    paperweight.paperDevBundle("26.2.build.87-stable")
 
-    implementation("com.github.monun:tap:3.3.2")
-    implementation("com.github.monun:kommand:0.7.0")
+    // 서버에 Kotlin 플러그인을 따로 깔지 않고 jar 안에 넣어서 배포한다.
+    implementation(kotlin("stdlib"))
+}
 
-//    testImplementation("org.junit.jupiter:junit-jupiter-api:5.7.0")
-//    testImplementation("org.junit.jupiter:junit-jupiter-engine:5.7.0")
-//    testImplementation("org.mockito:mockito-core:3.6.28")
-//    testImplementation("org.spigotmc:spigot:1.16.5-R0.1-SNAPSHOT")
+kotlin {
+    jvmToolchain(25)
 }
 
 tasks {
-    withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
-        kotlinOptions.jvmTarget = "11"
-    }
     processResources {
+        val props = mapOf(
+            "pluginName" to project.property("pluginName"),
+            "pluginMain" to project.property("pluginMain"),
+            "version" to project.version,
+        )
+        inputs.properties(props)
         filesMatching("**/*.yml") {
-            expand(project.properties)
+            expand(props)
         }
     }
-    test {
-        useJUnitPlatform()
-        doLast {
-            file("logs").deleteRecursively()
-        }
-    }
-    create<Jar>("sourcesJar") {
-        from(sourceSets["main"].allSource)
-        archiveClassifier.set("sources")
-    }
+
     shadowJar {
         archiveBaseName.set(project.property("pluginName").toString())
-        archiveVersion.set("") // For bukkit plugin update
-        archiveClassifier.set("") // Remove 'all'
-
-        if (relocate) {
-            relocate("com.github.monun.kommand", "${rootProject.group}.${rootProject.name}.kommand")
-            relocate("com.github.monun.tap", "${rootProject.group}.${rootProject.name}.tap")
-        }
-
-        doFirst {
-            println("relocate = $relocate")
-        }
+        archiveVersion.set("") // 서버 플러그인 자동 갱신용
+        archiveClassifier.set("") // 'all' 접미사 제거
     }
+
     build {
         dependsOn(shadowJar)
     }
-    create<Copy>("paper") {
+
+    // 빌드한 플러그인을 테스트 서버에 바로 넣는다: ./gradlew paper
+    register<Copy>("paper") {
+        dependsOn(shadowJar)
         from(shadowJar)
-        var dest = File(rootDir, ".paper/plugins")
-        // if plugin.jar exists in plugins change dest to plugins/update
-        if (File(dest, shadowJar.get().archiveFileName.get()).exists()) dest = File(dest, "update")
-        into(dest)
-    }
-    create<DefaultTask>("setupWorkspace") {
-        doLast {
-            val versions = arrayOf(
-                "1.16.5"
-            )
-            val buildtoolsDir = file(".buildtools")
-            val buildtools = File(buildtoolsDir, "BuildTools.jar")
-
-            val maven = File(System.getProperty("user.home"), ".m2/repository/org/spigotmc/spigot/")
-            val repos = maven.listFiles { file: File -> file.isDirectory } ?: emptyArray()
-            val missingVersions = versions.filter { version ->
-                repos.find { it.name.startsWith(version) }?.also { println("Skip downloading spigot-$version") } == null
-            }.also { if (it.isEmpty()) return@doLast }
-
-            val download by registering(de.undercouch.gradle.tasks.download.Download::class) {
-                src("https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar")
-                dest(buildtools)
-            }
-            download.get().download()
-
-            runCatching {
-                for (v in missingVersions) {
-                    println("Downloading spigot-$v...")
-
-                    javaexec {
-                        workingDir(buildtoolsDir)
-                        main = "-jar"
-                        args = listOf("./${buildtools.name}", "--rev", v)
-                        // Silent
-                        standardOutput = OutputStream.nullOutputStream()
-                        errorOutput = OutputStream.nullOutputStream()
-                    }
-                }
-            }.onFailure {
-                it.printStackTrace()
-            }
-            buildtoolsDir.deleteRecursively()
-        }
+        into(File(rootDir, ".paper/plugins"))
     }
 }
-
-//publishing {
-//    publications {
-//        create<MavenPublication>(project.property("pluginName").toString()) {
-//            artifactId = project.name
-//            from(components["java"])
-//            artifact(tasks["sourcesJar"])
-//        }
-//    }
-//}
